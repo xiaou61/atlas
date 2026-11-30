@@ -447,7 +447,29 @@ func columnParts(t string) []string {
 	return parts
 }
 
+// unparen reports the given expression without its redundant wrapping
+// parentheses, if any. SQLite strips the outer parentheses from the column
+// DEFAULT values it reports (e.g. "((0))" is reported as "(0)"), while
+// engines based on it, such as libSQL, keep all of them. Stripping all
+// wrapping layers normalizes both forms to the same expression and keeps
+// the diff convergent, as removing redundant parentheses does not change
+// the expression semantic.
+// See: https://github.com/ariga/atlas/issues/3777
+func unparen(x string) string {
+	for len(x) > 2 && x[0] == '(' && x[len(x)-1] == ')' && sqlx.ExprLastIndex(x) == len(x)-1 {
+		inner := x[1 : len(x)-1]
+		// Parentheses that wrap multiple expressions (e.g. "(1, 2)") or
+		// a part of the expression (e.g. "(1)+(2)") are not redundant.
+		if sqlx.ExprLastIndex(inner) != len(inner)-1 {
+			break
+		}
+		x = strings.TrimSpace(inner)
+	}
+	return x
+}
+
 func defaultExpr(x string) schema.Expr {
+	x = unparen(x)
 	switch {
 	// Literals definition.
 	// https://www.sqlite.org/syntax/literal-value.html

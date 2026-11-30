@@ -419,4 +419,43 @@ func TestDefaultDiff(t *testing.T) {
 		&schema.ModifyColumn{From: from.Columns[1], To: to.Columns[1], Change: schema.ChangeNull},
 	}, tchanges)
 	require.Equal(t, []schema.Attr{&schema.Collation{V: "NOCASE"}}, to.Columns[0].Attrs)
+
+	// Wrapping parentheses of column DEFAULT values are stripped on
+	// inspection (see issue #3777), and therefore, do not affect the diff.
+	tchanges, err = DefaultDiff.TableDiff(
+		schema.NewTable("t").AddColumns(schema.NewIntColumn("c", "integer").SetDefault(defaultExpr("(0)"))),
+		schema.NewTable("t").AddColumns(schema.NewIntColumn("c", "integer").SetDefault(defaultExpr("0"))),
+	)
+	require.NoError(t, err)
+	require.Empty(t, tchanges)
+
+	// Same for expressions defined in the spec file, which preserve the
+	// parentheses as written.
+	tchanges, err = DefaultDiff.TableDiff(
+		schema.NewTable("t").AddColumns(schema.NewIntColumn("c", "integer").SetDefault(&schema.RawExpr{X: "1+1"})),
+		schema.NewTable("t").AddColumns(schema.NewIntColumn("c", "integer").SetDefault(&schema.RawExpr{X: "(1+1)"})),
+	)
+	require.NoError(t, err)
+	require.Empty(t, tchanges)
+
+	// Literals are not unwrapped, as their value may legitimately start and
+	// end with parentheses, e.g. `default = "(none)"`.
+	tchanges, err = DefaultDiff.TableDiff(
+		schema.NewTable("t").AddColumns(schema.NewStringColumn("c", "text").SetDefault(&schema.Literal{V: "'(none)'"})),
+		schema.NewTable("t").AddColumns(schema.NewStringColumn("c", "text").SetDefault(&schema.Literal{V: "(none)"})),
+	)
+	require.NoError(t, err)
+	require.Empty(t, tchanges)
+
+	// But a different expression is still reported as a change.
+	from, to = schema.NewTable("t").AddColumns(
+		schema.NewIntColumn("c", "integer").SetDefault(&schema.RawExpr{X: "(1+1)"}),
+	), schema.NewTable("t").AddColumns(
+		schema.NewIntColumn("c", "integer").SetDefault(&schema.RawExpr{X: "(2+1)"}),
+	)
+	tchanges, err = DefaultDiff.TableDiff(from, to)
+	require.NoError(t, err)
+	require.Equal(t, []schema.Change{
+		&schema.ModifyColumn{From: from.Columns[0], To: to.Columns[0], Change: schema.ChangeDefault},
+	}, tchanges)
 }

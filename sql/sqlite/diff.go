@@ -117,6 +117,20 @@ func (d *diff) defaultChanged(from, to *schema.Column) bool {
 	if ok1 != ok2 {
 		return true
 	}
+	// Redundant wrapping parentheses are not part of the expression, and
+	// databases report them inconsistently. For example, SQLite strips the
+	// outer ones from the DEFAULT values it reports, libSQL keeps them, and
+	// spec files preserve them as written. See: https://github.com/ariga/atlas/issues/3777
+	//
+	// Literals are excluded, as their value is the unquoted content of the
+	// default (e.g. `default = "(none)"`), and it is quoted by the builder
+	// when the column is created.
+	if _, ok := schema.UnderlyingExpr(from.Default).(*schema.RawExpr); ok {
+		d1 = unparen(d1)
+	}
+	if _, ok := schema.UnderlyingExpr(to.Default).(*schema.RawExpr); ok {
+		d2 = unparen(d2)
+	}
 	if d1 == d2 {
 		return false
 	}

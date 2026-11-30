@@ -82,6 +82,34 @@ func TestDriver_InspectTable(t *testing.T) {
 			},
 		},
 		{
+			// Engines based on SQLite, such as libSQL, report column DEFAULT
+			// values with their wrapping parentheses. See issue #3777.
+			name: "parenthesized column defaults",
+			before: func(m mock) {
+				m.tableExists("users", true, "CREATE TABLE users(id integer DEFAULT (0), name text DEFAULT (''), active boolean DEFAULT (FALSE), total integer DEFAULT (1+1))")
+				m.ExpectQuery(sqltest.Escape(fmt.Sprintf(columnsQuery, "users"))).
+					WillReturnRows(sqltest.Rows(`
+ name   |  type   | nullable | dflt_value | primary | hidden
+--------+---------+----------+------------+---------+--------
+ id     | integer |  0       |    (0)     |   0     |   0
+ name   | text    |  0       |    ('')    |   0     |   0
+ active | boolean |  0       |   (FALSE)  |   0     |   0
+ total  | integer |  0       |   (1+1)    |   0     |   0
+`))
+				m.noIndexes("users")
+				m.noFKs("users")
+			},
+			expect: func(require *require.Assertions, t *schema.Table, err error) {
+				require.NoError(err)
+				require.EqualValues([]*schema.Column{
+					{Name: "id", Type: &schema.ColumnType{Type: &schema.IntegerType{T: "integer"}, Raw: "integer"}, Default: &schema.Literal{V: "0"}},
+					{Name: "name", Type: &schema.ColumnType{Type: &schema.StringType{T: "text"}, Raw: "text"}, Default: &schema.Literal{V: "''"}},
+					{Name: "active", Type: &schema.ColumnType{Type: &schema.BoolType{T: "boolean"}, Raw: "boolean"}, Default: &schema.Literal{V: "FALSE"}},
+					{Name: "total", Type: &schema.ColumnType{Type: &schema.IntegerType{T: "integer"}, Raw: "integer"}, Default: &schema.RawExpr{X: "1+1"}},
+				}, t.Columns)
+			},
+		},
+		{
 			name: "table indexes",
 			before: func(m mock) {
 				m.tableExists("users", true, "CREATE TABLE users(id INTEGER PRIMARY KEY)")
@@ -606,6 +634,48 @@ func TestSetCollations(t *testing.T) {
 			}
 		}
 		require.Equal(t, tt.want, got, tt.stmt)
+	}
+}
+
+func TestDefaultExpr(t *testing.T) {
+	// SQLite strips the wrapping parentheses from the DEFAULT values it
+	// reports (e.g. "((0))" is reported as "(0)"). Engines based on it, such
+	// as libSQL, report them as-is. Both forms must result in the same
+	// expression to keep the diff convergent. See issue #3777.
+	for _, tt := range []struct {
+		expr string
+		want schema.Expr
+	}{
+		{expr: "0", want: &schema.Literal{V: "0"}},
+		{expr: "(0)", want: &schema.Literal{V: "0"}},
+		{expr: "''", want: &schema.Literal{V: "''"}},
+		{expr: "('')", want: &schema.Literal{V: "''"}},
+		{expr: "FALSE", want: &schema.Literal{V: "FALSE"}},
+		{expr: "(FALSE)", want: &schema.Literal{V: "FALSE"}},
+		{expr: "-1.5", want: &schema.Literal{V: "-1.5"}},
+		{expr: "(-1.5)", want: &schema.Literal{V: "-1.5"}},
+		{expr: "x'00'", want: &schema.Literal{V: "x'00'"}},
+		{expr: "(x'00')", want: &schema.Literal{V: "x'00'"}},
+		// Non-literals are kept as raw expressions without the redundant
+		// parentheses, as the SQLite driver wraps them back when needed.
+		{expr: "1+1", want: &schema.RawExpr{X: "1+1"}},
+		{expr: "(1+1)", want: &schema.RawExpr{X: "1+1"}},
+		{expr: "CURRENT_TIMESTAMP", want: &schema.RawExpr{X: "CURRENT_TIMESTAMP"}},
+		{expr: "(CURRENT_TIMESTAMP)", want: &schema.RawExpr{X: "CURRENT_TIMESTAMP"}},
+		// All redundant wrapping layers are removed, as SQLite strips one of
+		// them and engines such as libSQL keep all.
+		{expr: "((0))", want: &schema.Literal{V: "0"}},
+		{expr: "((('')))", want: &schema.Literal{V: "''"}},
+		// Parentheses that are not wrapping the expression are kept.
+		{expr: "'(none)'", want: &schema.Literal{V: "'(none)'"}},
+		{expr: "('(none)')", want: &schema.Literal{V: "'(none)'"}},
+		// Parentheses that are part of the expression are not redundant.
+		{expr: "(1)+(2)", want: &schema.RawExpr{X: "(1)+(2)"}},
+		{expr: "(1, 2)", want: &schema.RawExpr{X: "(1, 2)"}},
+		{expr: "()", want: &schema.RawExpr{X: "()"}},
+		{expr: "(", want: &schema.RawExpr{X: "("}},
+	} {
+		require.EqualValues(t, tt.want, defaultExpr(tt.expr), tt.expr)
 	}
 }
 
